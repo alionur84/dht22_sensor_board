@@ -20,7 +20,9 @@ const unsigned long READ_MS      = 30UL * 1000;        // okuma aralığı
 const unsigned long POST_MS      = 12UL * 60 * 1000;   // gönderim aralığı
 const unsigned long RETRY_MS     = 60UL * 1000;        // başarısız gönderimde tekrar
 const unsigned long FIRST_POST_MS = 60UL * 1000;       // açılıştan sonra ilk gönderim
-const unsigned long WIFI_RESTART_MS = 5UL * 60 * 1000; // Wi-Fi bu kadar süre yoksa kart yeniden başlar
+const unsigned long WINDOW_MS    = 10UL * 60 * 1000;   // açılıştan sonra web sayfası ve OTA için Wi-Fi açık kalır
+const unsigned long CONNECT_MS   = 20UL * 1000;        // her gönderimde Wi-Fi bağlantısı için en uzun bekleme
+const int           MAX_WIFI_FAIL = 5;                 // üst üste bu kadar bağlanamazsa kart yeniden başlar
 
 #define DHT_PIN  2
 #define DHT_TYPE DHT22
@@ -43,7 +45,9 @@ String lastPostTime = "-";
 float lastPostT = NAN, lastPostH = NAN;
 
 bool otaStarted = false;
-unsigned long lastWifiOkMs = 0;
+bool windowOpen = true;      // açılış penceresi
+bool otaBusy = false;
+int wifiFails = 0;
 
 // ---- Yardımcılar ----
 bool timeValid() { return time(nullptr) > 1700000000; }
@@ -133,6 +137,38 @@ bool postReading() {
   return ok;
 }
 
+// ---- Wi-Fi: açılış penceresinden sonra yalnızca gönderim sırasında açılır ----
+bool wifiOn() {
+  WiFi.forceSleepWake();
+  delay(1);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < CONNECT_MS) delay(100);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+void wifiOff() {
+  WiFi.disconnect();
+  delay(10);
+  WiFi.forceSleepBegin();
+  delay(1);
+}
+
+bool sendWithWifi() {
+  bool ok = false;
+  if (wifiOn()) {
+    wifiFails = 0;
+    ok = postReading();
+  } else {
+    wifiFails++;
+    Serial.printf("Wi-Fi yok (%d)\n", wifiFails);
+  }
+  wifiOff();
+  if (wifiFails >= MAX_WIFI_FAIL) ESP.restart();
+  return ok;
+}
+
 // ---- Web ----
 void handleRoot() {
   String ageStr = lastReadAt ? String((millis() - lastReadAt) / 1000) + " sn önce" : "henüz yok";
@@ -188,9 +224,9 @@ void handleJson() {
 void startOta() {
   ArduinoOTA.setHostname(HOSTNAME);
   ArduinoOTA.setPassword(OTA_PASSWORD);
-  ArduinoOTA.onStart([]() { Serial.println("OTA basladi"); });
+  ArduinoOTA.onStart([]() { otaBusy = true; Serial.println("OTA basladi"); });
   ArduinoOTA.onEnd([]() { Serial.println("OTA bitti"); });
-  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("OTA hata %u\n", e); });
+  ArduinoOTA.onError([](ota_error_t e) { otaBusy = false; Serial.printf("OTA hata %u\n", e); });
   ArduinoOTA.begin();                       // mDNS'i de başlatır
   MDNS.addService("http", "tcp", 80);
   otaStarted = true;
@@ -241,16 +277,16 @@ void setup() {
 
 // ---- Döngü ----
 void loop() {
-  if (WiFi.status() == WL_CONNECTED) {
-    lastWifiOkMs = millis();
-  } else if (millis() - lastWifiOkMs >= WIFI_RESTART_MS) {
-    Serial.println("Wi-Fi 5 dakikadir yok, yeniden baslatiliyor");
-    ESP.restart();
+  if (windowOpen) {
+    if (WiFi.status() == WL_CONNECTED && !otaStarted) startOta();
+    if (otaStarted) ArduinoOTA.handle();
+    server.handleClient();
+    if (millis() >= WINDOW_MS && !otaBusy) {
+      windowOpen = false;
+      Serial.println("Pencere kapandi, Wi-Fi yalnizca gonderimde acilacak");
+      wifiOff();
+    }
   }
-
-  if (WiFi.status() == WL_CONNECTED && !otaStarted) startOta();
-  if (otaStarted) ArduinoOTA.handle();
-  server.handleClient();
 
   if (millis() - lastReadMs >= READ_MS) {
     lastReadMs = millis();
@@ -259,8 +295,9 @@ void loop() {
 
   if (millis() - lastPostTryMs >= postInterval) {
     lastPostTryMs = millis();
-    postInterval = postReading() ? POST_MS : RETRY_MS;
+    bool ok = windowOpen ? postReading() : sendWithWifi();
+    postInterval = ok ? POST_MS : RETRY_MS;
   }
 
-  delay(20);                                // hafif uykuya fırsat verir
+  delay(windowOpen ? 20 : 200);
 }
