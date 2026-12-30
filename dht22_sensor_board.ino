@@ -13,8 +13,8 @@ const char* HOSTNAME    = "esp-salon";                    // http://esp-salon.lo
 const char* LOCATION    = "salon";                        // ev uygulamasına giden location alanı
 const char* SERVER_URL  = "http://toglu.home/add_data";   // boş bırakılırsa ("") gönderim yapmaz
 
-const float TEMP_OFFSET = -2.4;  // kartın kendi ısınması (25-28 Aralık 2026, geniş kutuyla HTU21D karşılaştırması)
-const float HUM_OFFSET  = -1.0;  // nem düzeltilmiş sıcaklığa çevrildikten sonra kalan fark
+const float TEMP_OFFSET = -1.6;  // kartın kendi ısınması (30 Aralık 2026, aralıklı Wi-Fi ile HTU21D karşılaştırması)
+const float HUM_OFFSET  = -1.8;  // nem düzeltilmiş sıcaklığa çevrildikten sonra kalan fark
 
 const unsigned long READ_MS      = 30UL * 1000;        // okuma aralığı
 const unsigned long POST_MS      = 12UL * 60 * 1000;   // gönderim aralığı
